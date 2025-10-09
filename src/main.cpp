@@ -1,18 +1,24 @@
 #include <Arduino.h>
+#include <config.h>
 
-// put function declarations here:
-int myFunction(int, int);
+const int thermistorPin = A0;
+
 
 void setup() {
-  // put your setup code here, to run once:
-  int result = myFunction(2, 3);
+  Serial.begin(9600); 
 }
 
 void loop() {
-  // put your main code here, to run repeatedly:
+  int analogValue = analogRead(thermistorPin);
+
+  int value = analogValue;
+  float measuredVoltage = value / maxValue * (maxVoltage - minVoltage) + minVoltage;
+  float rNtc = measuredVoltage * r / (inputVoltage - measuredVoltage);
+  float temperature = 1 / (log(rNtc / ntcR25) / ntcBeta + 1 / (273.15 + 25)) - 273.15;
+  Serial.print("Temperature formula: ");
+  Serial.print(temperature);
+  Serial.println(" °C");
+  
+  delay(1000); 
 }
 
-// put function definitions here:
-int myFunction(int x, int y) {
-  return x + y;
-}
