@@ -1,0 +1,313 @@
+#include <Adafruit_NeoPixel.h>
+
+#define LED_PIN      6
+#define NUMPIXELS    16
+#define BUTTON_PIN   2
+#define BRIGHTNESS   200
+
+Adafruit_NeoPixel strip(NUMPIXELS, LED_PIN, NEO_GRB + NEO_KHZ800);
+
+// ---------------- базові змінні ----------------
+uint32_t color = strip.Color(250, 0, 0);
+bool lastButtonState = HIGH;
+int mode = 0;
+bool evenPhase = true;
+int runnerIndex = 0;
+uint16_t rainbowHue = 0;
+
+// ---------------- класична комета ----------------
+const uint8_t HEAD_BRIGHT = 200;
+const uint8_t BODY_BRIGHT = 150;
+const uint8_t TAIL_BRIGHT = 80;
+
+uint32_t headColor, bodyColor, tailColor;
+uint8_t accumR[NUMPIXELS];
+int cometStopIndex = NUMPIXELS - 1;
+int cometPos = 0;
+
+inline uint8_t addClamp(uint8_t a, uint8_t b) {
+  uint16_t s = (uint16_t)a + (uint16_t)b;
+  return (s > 255) ? 255 : (uint8_t)s;
+}
+
+// ---------------- новий ефект: 3 комети ----------------
+#define COMET_LENGTH 3
+#define COMET_SPEED  1
+#define NUM_COMETS   3
+#define MAX_COMETS_PASS 5
+
+float cometPositions[NUM_COMETS];
+int passedComets = 0;  
+int cometsEnd = NUMPIXELS;
+bool filled[NUMPIXELS];
+int prevPositions[NUM_COMETS][COMET_LENGTH];
+bool finished = false;
+
+float spacing;
+float totalLength;
+
+void initMultiComets() {
+  spacing = COMET_LENGTH + (float)(NUMPIXELS - COMET_LENGTH * NUM_COMETS) / NUM_COMETS;
+  totalLength = spacing * NUM_COMETS;
+
+  for (int i = 0; i < NUM_COMETS; i++) {
+    cometPositions[i] = i * spacing;
+    for (int t = 0; t < COMET_LENGTH; t++) prevPositions[i][t] = -1;
+  }
+  for (int i = 0; i < NUMPIXELS; i++) filled[i] = false;
+  passedComets = 0;
+  cometsEnd = NUMPIXELS;
+  finished = false;
+}
+
+// ---------------- ефекти ----------------
+void effectEvenOdd() {
+  strip.clear();
+  for (int i = 0; i < NUMPIXELS; i++) {
+    if ((i % 2 == 0 && evenPhase) || (i % 2 == 1 && !evenPhase)) {
+      strip.setPixelColor(i, color);
+    }
+  }
+  strip.show();
+  evenPhase = !evenPhase;
+}
+
+void effectRunner() {
+  strip.clear();
+  strip.setPixelColor(runnerIndex, color);
+  strip.show();
+  runnerIndex++;
+  if (runnerIndex >= NUMPIXELS) runnerIndex = 0;
+}
+
+void effectAllOn() {
+  for (int i = 0; i < NUMPIXELS; i++) strip.setPixelColor(i, color);
+  strip.show();
+}
+
+void effectRainbow() {
+  for (int i = 0; i < NUMPIXELS; i++) {
+    int pixelHue = rainbowHue + (i * 65536L / NUMPIXELS);
+    strip.setPixelColor(i, strip.gamma32(strip.ColorHSV(pixelHue)));
+  }
+  strip.show();
+  rainbowHue += 256 * 5;
+  if (rainbowHue >= 65536) rainbowHue = 0;
+}
+
+void runCometAnimation() {
+  if (cometStopIndex < 0) {
+    for (int i = 0; i < NUMPIXELS; i++) {
+      strip.setPixelColor(i, strip.Color(accumR[i], 0, 0));
+    }
+    strip.show();
+    return;
+  }
+
+  strip.clear();
+  for (int r = cometStopIndex + 1; r < NUMPIXELS; r++) {
+    if (accumR[r] < BODY_BRIGHT) accumR[r] = BODY_BRIGHT;
+    strip.setPixelColor(r, strip.Color(accumR[r], 0, 0));
+  }
+
+  int head = cometPos;
+  int body = cometPos - 1;
+  int tail = cometPos - 2;
+
+  if (tail >= 0 && tail <= cometStopIndex) strip.setPixelColor(tail, tailColor);
+  if (body >= 0 && body <= cometStopIndex) strip.setPixelColor(body, bodyColor);
+  if (head <= cometStopIndex) strip.setPixelColor(head, headColor);
+
+  strip.show();
+  cometPos++;
+
+  if (cometPos > cometStopIndex) {
+    if (accumR[cometStopIndex] < BODY_BRIGHT) accumR[cometStopIndex] = BODY_BRIGHT;
+    accumR[cometStopIndex] = addClamp(accumR[cometStopIndex], HEAD_BRIGHT);
+    accumR[cometStopIndex] = addClamp(accumR[cometStopIndex], TAIL_BRIGHT);
+
+    strip.clear();
+    for (int r = cometStopIndex; r < NUMPIXELS; r++) {
+      strip.setPixelColor(r, strip.Color(accumR[r], 0, 0));
+    }
+    strip.show();
+
+    cometStopIndex--;
+    cometPos = 0;
+  }
+}
+
+void effectMultiCometsFill() {
+  if (finished) {
+    for (int i = 0; i < NUMPIXELS; i++) strip.setPixelColor(i, strip.Color(0, 0, 255));
+    strip.show();
+    delay(10);
+    return;
+  }
+
+  for (int i = 0; i < NUMPIXELS; i++) {
+    if (filled[i]) strip.setPixelColor(i, strip.Color(0, 0, 255));
+    else strip.setPixelColor(i, 0, 0, 0);
+  }
+
+  for (int i = 0; i < NUM_COMETS; i++) {
+    for (int t = 0; t < COMET_LENGTH; t++) {
+      int prev = prevPositions[i][t];
+      if (prev >= 0 && prev < cometsEnd && !filled[prev]) strip.setPixelColor(prev, 0, 0, 0);
+    }
+
+    for (int t = 0; t < COMET_LENGTH; t++) {
+      int pos = (int)(cometPositions[i] - t);
+      pos = (pos + NUMPIXELS) % NUMPIXELS;
+      if (pos < cometsEnd) {
+        uint8_t brightness = 255 - t * (255 / COMET_LENGTH);
+        strip.setPixelColor(pos, strip.Color(0, 0, brightness));
+      }
+      prevPositions[i][t] = pos;
+    }
+
+    cometPositions[i] += COMET_SPEED;
+    if (cometPositions[i] >= totalLength) {
+      cometPositions[i] -= totalLength;
+      passedComets++;
+      if (passedComets >= MAX_COMETS_PASS && cometsEnd > 0) {
+        cometsEnd--;
+        filled[cometsEnd] = true;
+        if (cometsEnd == 0) finished = true;
+      }
+    }
+  }
+
+  strip.show();
+  // delay(30);
+}
+
+// ---------------- масив ефектів ----------------
+typedef void (*EffectFunc)();
+EffectFunc effects[] = { effectEvenOdd, effectRunner, effectAllOn, effectRainbow, runCometAnimation, effectMultiCometsFill };
+const int numEffects = sizeof(effects) / sizeof(effects[0]);
+
+// ---------------- setup/loop ----------------
+void setup() {
+  strip.begin();
+  strip.setBrightness(BRIGHTNESS);
+  strip.show();
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+
+  headColor = strip.Color(HEAD_BRIGHT, 0, 0);
+  bodyColor = strip.Color(BODY_BRIGHT, 0, 0);
+  tailColor = strip.Color(TAIL_BRIGHT, 0, 0);
+  for (int i = 0; i < NUMPIXELS; i++) accumR[i] = 0;
+  cometStopIndex = NUMPIXELS - 1;
+  cometPos = 0;
+
+  initMultiComets();
+}
+
+void loop() {
+  bool buttonState = digitalRead(BUTTON_PIN);
+  if (lastButtonState == HIGH && buttonState == LOW) {
+    mode++;
+    if (mode >= numEffects) mode = 0;
+
+    if (mode == 4) { // класична комета
+      cometStopIndex = NUMPIXELS - 1;
+      cometPos = 0;
+      for (int i = 0; i < NUMPIXELS; i++) accumR[i] = 0;
+    }
+    if (mode == 5) { // новий ефект
+      initMultiComets();
+    }
+  }
+  lastButtonState = buttonState;
+
+  effects[mode]();
+  delay(100);
+}
+
+Добре 👍. Тобі потрібно, щоб після того, як три комети повністю «заповнять» стрічку, через 5 секунд ефект автоматично перезапускався. Це можна зробити, додавши таймер у стан `finished` і викликати `initMultiComets()` після паузи.
+
+Ось як змінити функцію `effectMultiCometsFill()`:
+
+```cpp
+// додамо глобальну змінну для таймера
+unsigned long finishTime = 0;
+
+void effectMultiCometsFill() {
+  if (finished) {
+    // якщо щойно закінчили — запам’ятати час
+    if (finishTime == 0) {
+      finishTime = millis();
+    }
+
+    // показуємо заповнену синю стрічку
+    for (int i = 0; i < NUMPIXELS; i++) {
+      strip.setPixelColor(i, strip.Color(0, 0, 255));
+    }
+    strip.show();
+
+    // якщо минуло 5 секунд — перезапускаємо цикл
+    if (millis() - finishTime >= 5000) {
+      initMultiComets();
+      finishTime = 0; // скидаємо таймер
+    }
+
+    delay(100);
+    return;
+  }
+
+  // звичайна логіка руху комет
+  for (int i = 0; i < NUMPIXELS; i++) {
+    if (filled[i]) strip.setPixelColor(i, strip.Color(0, 0, 255));
+    else strip.setPixelColor(i, 0, 0, 0);
+  }
+
+  for (int i = 0; i < NUM_COMETS; i++) {
+    for (int t = 0; t < COMET_LENGTH; t++) {
+      int prev = prevPositions[i][t];
+      if (prev >= 0 && prev < cometsEnd && !filled[prev]) {
+        strip.setPixelColor(prev, 0, 0, 0);
+      }
+    }
+
+    for (int t = 0; t < COMET_LENGTH; t++) {
+      int pos = (int)(cometPositions[i] - t);
+      pos = (pos + NUMPIXELS) % NUMPIXELS;
+      if (pos < cometsEnd) {
+        uint8_t brightness = 255 - t * (255 / COMET_LENGTH);
+        strip.setPixelColor(pos, strip.Color(0, 0, brightness));
+      }
+      prevPositions[i][t] = pos;
+    }
+
+    cometPositions[i] += COMET_SPEED;
+    if (cometPositions[i] >= totalLength) {
+      cometPositions[i] -= totalLength;
+      passedComets++;
+      if (passedComets >= MAX_COMETS_PASS && cometsEnd > 0) {
+        cometsEnd--;
+        filled[cometsEnd] = true;
+        if (cometsEnd == 0) {
+          finished = true;
+          finishTime = 0; // підготуємо таймер для рестарту
+        }
+      }
+    }
+  }
+
+  strip.show();
+  delay(30);
+}
+```
+
+---
+
+### Що змінилось:
+- Додано глобальну змінну `finishTime`.
+- Коли `finished == true`, ми запам’ятовуємо час завершення.
+- Після 5 секунд (`5000 мс`) викликаємо `initMultiComets()` і скидаємо таймер.
+- Таким чином ефект автоматично перезапускається нескінченно.
+
+---
+
+Хочеш, я зберу для тебе **повний код** із цими змінами, щоб можна було одразу залити на Arduino?
